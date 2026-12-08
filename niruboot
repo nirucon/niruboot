@@ -20,7 +20,7 @@
 # Debian live USB. UEFI only. See README.md.
 set -Eeuo pipefail
 
-VERSION=0.1.7
+VERSION=0.1.8
 LOG=/tmp/niruboot.log
 TARGET=${NIRUBOOT_TARGET:-/mnt}
 MAPPER=cryptroot
@@ -502,8 +502,29 @@ questions() {
 
 part() { case "$DISK" in *[0-9]) printf '%sp%s' "$DISK" "$1" ;; *) printf '%s%s' "$DISK" "$1" ;; esac; }
 
+# Swap areas on the target disk (its partitions, their encrypted mappings, a
+# swap file under $TARGET), never others: turning off all swap would include the
+# swap of the computer running the installer, which is the host itself when
+# the VM test runs niruboot in a privileged container.
+target_swaps() {
+  local devs s _ real p
+  devs=$(lsblk -lnpo NAME "$DISK" 2>/dev/null) || devs=
+  [ -r /proc/swaps ] || return 0
+  while read -r s _; do
+    case "$s" in
+      Filename) continue ;;
+      "$TARGET"/*) printf '%s\n' "$s"; continue ;;
+    esac
+    real=$(readlink -f "$s" 2>/dev/null) || continue
+    for p in $devs; do
+      [ "$(readlink -f "$p" 2>/dev/null)" != "$real" ] || { printf '%s\n' "$s"; break; }
+    done
+  done < /proc/swaps
+}
+
 release_disk() {
-  swapoff -a 2>/dev/null || :
+  local s
+  for s in $(target_swaps); do swapoff "$s" 2>/dev/null || :; done
   umount -R "$TARGET" 2>/dev/null || :
   [ ! -e "/dev/mapper/$MAPPER" ] || cryptsetup close "$MAPPER" 2>/dev/null || :
   local p

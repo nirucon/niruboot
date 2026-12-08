@@ -8,4 +8,6 @@ jobs:
       - run: bash -n niruboot && bash -n tests/vm-test.sh && bash -n tests/run-all.sh
       - run: shellcheck -S warning niruboot tests/vm-test.sh tests/run-all.sh
       - run: python3 -m py_compile tests/serial-check.py
+      - name: Never swapoff -a (it reaches the host from the VM test container)
+        run: "! grep -n 'swapoff -a' niruboot"
       - run: test "$(bash niruboot --version)" = "NIRUBOOT $(sed -n 's/^VERSION=//p' niruboot)"

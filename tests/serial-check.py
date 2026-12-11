@@ -238,14 +238,26 @@ elif encrypt == "yes":
 # restored; the mark written to RAM before must still be there.
 RESUME_MARK = os.environ.get("NIRUBOOT_RESUME_MARK")
 if RESUME_MARK:
-    time.sleep(3)
-    send("\r")
-    send("cat /dev/shm/ns-mark; echo RESUME\"\"-DONE\r")
-    seen = read_until("RESUME-DONE", 180)
-    if RESUME_MARK not in seen:
-        print("\nFAIL: the session did not come back from hibernation (no mark in RAM)")
+    mark, boot_before = (RESUME_MARK.split(" ") + [""])[:2]
+    # The first characters after a resume can be lost while the line settles:
+    # ask again until the answer comes whole.
+    seen = ""
+    for attempt in range(6):
+        time.sleep(3)
+        send("\r")
+        time.sleep(1)
+        send("echo; echo GOT=$(cat /dev/shm/ns-mark 2>/dev/null)/$(cat /proc/sys/kernel/random/boot_id); echo RESUME\"\"-DONE\r")
+        try:
+            seen = read_until("RESUME-DONE", 60)
+        except SystemExit:
+            continue
+        if "GOT=" in seen:
+            break
+    got = seen.split("GOT=")[-1].split()[0] if "GOT=" in seen else ""
+    if got != f"{mark}/{boot_before}":
+        print(f"\nFAIL: the session did not come back from hibernation (want {mark}/{boot_before}, got {got!r})")
         raise SystemExit(1)
-    print("\n[sleep-test] resumed: the mark in RAM survived", flush=True)
+    print("\n[sleep-test] resumed: the mark in RAM and the boot id survived", flush=True)
     send(f"echo '{password}' | sudo -S -p '' /tmp/nirusleep doctor; echo DOC\"\"-RC=$?\r")
     doc = read_until("DOC-RC=", 120) + read_until("\n", 5)
     send(f"sudo -S -p '' /tmp/nirusleep remove </dev/null >/tmp/ns-rm.log 2>&1; echo RM\"\"-RC=$?; "
@@ -376,8 +388,8 @@ if SLEEP_FILE and not fails:
             fails.append("nirusleep doctor before hibernating")
     if not fails:
         mark = f"MARK-{int(time.time())}"
-        send(f"echo {mark} > /dev/shm/ns-mark; sync; echo HIB\"\"-GO\r")
-        read_until("HIB-GO", 30)
+        send(f"echo {mark} > /dev/shm/ns-mark; sync; echo BOOT=$(cat /proc/sys/kernel/random/boot_id); echo HIB\"\"-GO\r")
+        boot_id = read_until("HIB-GO", 30).split("BOOT=")[-1].split()[0]
         hib = "zzz -Z" if distro == "void" else "systemctl hibernate"
         send(f"sudo -S -p '' {hib} </dev/null\r")
         # The machine writes its memory and switches off: the line closes.
@@ -393,7 +405,7 @@ if SLEEP_FILE and not fails:
         else:
             print("\nFAIL: the machine did not switch off to hibernate")
             raise SystemExit(1)
-        open(os.environ["NIRUBOOT_MARK_FILE"], "w").write(mark)
+        open(os.environ["NIRUBOOT_MARK_FILE"], "w").write(f"{mark} {boot_id}")
         print("\n[sleep-test] hibernated; starting it again", flush=True)
         raise SystemExit(3)
     print("FAIL:", "; ".join(fails))

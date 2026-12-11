@@ -4,7 +4,7 @@ A clean Void, Arch or Debian installation from the live USB in about ten
 minutes: btrfs, optional disk encryption, your user with sudo and Wi-Fi.
 Ready for [NIRUX](https://github.com/nirucon/nirux), or anything else.
 
-**Status: alpha** · Works without NIRUX · [MIT License](LICENSE)
+**Status: beta** · Works without NIRUX · [MIT License](LICENSE)
 
 ## About
 
@@ -37,13 +37,27 @@ want: `~/install-nirux` installs NIRUX with one command.
   [NIRUSPLASH](https://github.com/nirucon/nirusplash). If it cannot be made,
   the plain boot is kept and the install goes on. `NIRUBOOT_SPLASH=no` leaves
   it out.
-- **Next step:** `~/install-nirux` clones NIRUX and runs `./nirux install`.
+- **Tailscale:** installed on all three (on Debian from Tailscale's own
+  package repository). The first login asks whether to join your Tailscale
+  network now: yes shows a login link to open on any device, no skips it.
+  No auth key is ever asked for or stored. `NIRUBOOT_TAILSCALE=no` leaves
+  Tailscale out.
+- **Next step:** `~/install-nirux` installs the latest **signed** NIRUX
+  release. It downloads the release's installer and `SHA256SUMS`, checks the
+  minisign signature with the NIRUX release key (with `minisign`, or OpenSSL
+  when minisign is missing) and that it names that very release, checks the
+  installer's checksum, and only then runs `nirux install`. Anything that does
+  not match stops it before a file is installed. `NIRUX_VERSION=X.Y.Z
+  ~/install-nirux` picks a release; `~/install-nirux --main` installs the
+  development branch from git instead (unreleased and unsigned, for testing
+  NIRUX itself).
 
 ## Requirements
 
 - A 64-bit (x86_64) computer that starts in **UEFI** mode (all recent
   laptops do; turn off legacy/CSM boot if it is on).
-- A disk of at least 24 GiB that may be erased.
+- A disk of at least 24 GiB that may be erased (40 GiB or more with NIRUX).
+- Intel or AMD graphics. **NVIDIA is not supported** (see below).
 - Wi-Fi or a network cable during the installation.
 - A USB stick with the live system of the distribution you want (below).
 
@@ -89,24 +103,46 @@ To connect Wi-Fi:
 
 ### 4. Run NIRUBOOT
 
-Open a terminal (on Arch you are already in one) and run:
+Open a terminal (on Arch you are already in one), download the latest
+release and check it:
+
+```sh
+B=https://github.com/nirucon/niruboot/releases/latest/download
+curl -fsSLO $B/niruboot
+curl -fsSLO $B/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+sudo bash niruboot
+```
+
+`sha256sum -c` must print `niruboot: OK`. Void live has no curl; download with
+its own `xbps-fetch` instead (the rest is the same):
+
+```sh
+B=https://github.com/nirucon/niruboot/releases/latest/download
+xbps-fetch $B/niruboot $B/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+sudo bash niruboot
+```
+
+The checksum proves the download is whole. Every release's `SHA256SUMS` is
+also signed (`SHA256SUMS.minisig`, the same key as NIRUX releases). Where
+`minisign` is installed, this proves it comes from the author:
+
+```sh
+curl -fsSLO $B/SHA256SUMS.minisig
+minisign -Vm SHA256SUMS -P RWT7TCSW92jNNjVh3oqwgGI+Vp81AP2/nVKU9IMlSkb+jwOhdZXWK3pW
+```
+
+The newest code, not yet released, is always on the main branch (a fallback
+if a release has a problem):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nirucon/niruboot/main/niruboot -o niruboot
-sudo bash niruboot
 ```
 
-Void live has no curl; download with its own `xbps-fetch` instead:
-
-```sh
-xbps-fetch -o niruboot https://raw.githubusercontent.com/nirucon/niruboot/main/niruboot
-sudo bash niruboot
-```
-
-Debian live may lack curl too; use `wget -O niruboot URL` with the same
-address. On the Arch ISO you are root already, so `bash niruboot` is enough.
-On Void live, the user is `anon` and the password (also for sudo) is
-`voidlinux`.
+On the Arch ISO you are root already, so `bash niruboot` is enough. On Void
+live, log in as `anon` (or `root`); the password (also for sudo) is
+`voidlinux`. Debian live logs in as `user`, who has sudo without a password.
 
 It first switches the live system to the Swedish keyboard and asks you to type
 `:@` as a check. The passwords are typed here but used later with a Swedish
@@ -124,6 +160,9 @@ Then it asks:
 4. **Encrypt the disk:** yes means a password at every start.
 5. **Password** for `niru` (twice), and whether the disk uses the same one.
 
+If it finds NVIDIA graphics, it says so first and asks whether to go on (see
+the questions below).
+
 It then shows a summary. Type the disk's name (for example `nvme0n1`) to erase
 it and install; anything else cancels without changing anything. The
 installation takes about 5 to 15 minutes, depending on the network.
@@ -136,13 +175,16 @@ reboot
 
 Remove the stick. Type the disk password if you chose encryption (Swedish
 keyboard) at `$ unlock disk` on the NIRUX splash (Esc shows the plain text
-prompt), log in as `niru` on the text console and run:
+prompt) and log in as `niru` on the text console. The first login asks
+whether to join your Tailscale network (`y` shows a link to open on any
+device; Enter skips it). Then run:
 
 ```sh
 ~/install-nirux
 ```
 
-That is all: NIRUX installs its desktop, login screen and everything else.
+That is all: NIRUX checks the release signature, installs its desktop, the
+NIRU Login screen and everything else, and the next start ends at NIRU Login.
 Without NIRUX, the system is a clean base to build on.
 
 ## Questions
@@ -166,19 +208,53 @@ After that, the log is in `/tmp/niruboot.log` on the live system; run the
 script again to start over. On the installed system the log is
 `/var/log/niruboot.log` (no passwords are written to it).
 
+**NVIDIA graphics?** Not supported. NIRUBOOT never installs the proprietary
+NVIDIA driver; the open nouveau driver (with X's modesetting driver) is used,
+with the NVIDIA firmware it needs. That works on many older cards, gives slow
+3D, and on some (mostly newer) cards ends in a black screen after the start.
+Laptops with Intel or AMD graphics next to the NVIDIA chip normally show the
+desktop on the Intel or AMD one. If the screen stays black, press
+`Ctrl+Alt+F2` for a text login, or press `e` at the GRUB menu and add
+`nomodeset` to the `linux` line for a basic mode.
+
 **Snapshots?** The `@snapshots` subvolume is ready for snapper or
 `btrfs subvolume snapshot`; NIRUBOOT does not schedule any.
 
 ## Unattended use and testing
 
-Every answer can come from the environment: `NIRUBOOT_DISK`,
+Every answer can come from the environment or from an answer file
+(`sudo bash niruboot --answers FILE`, lines like `NIRUBOOT_FORM=desktop`, read
+as data and never run; the environment wins): `NIRUBOOT_DISK`,
 `NIRUBOOT_FORM=laptop|desktop`, `NIRUBOOT_HOSTNAME`, `NIRUBOOT_ENCRYPT=yes|no`,
 `NIRUBOOT_PASSWORD_FILE` and `NIRUBOOT_LUKS_PASSWORD_FILE` (passwords only
-from files), and `NIRUBOOT_YES=1` to skip the confirmation.
-`NIRUBOOT_SPLASH=no` skips the boot look, `NIRUBOOT_SCREEN=WIDTHxHEIGHT` sets
-the screen it is made for, and `NIRUBOOT_NIRUSPLASH_FILE` uses a local
-nirusplash instead of the latest release.
+from files), `NIRUBOOT_TAILSCALE=yes|no`, and `NIRUBOOT_YES=1` to skip the
+confirmation. `NIRUBOOT_SPLASH=no` skips the boot look,
+`NIRUBOOT_SCREEN=WIDTHxHEIGHT` sets the screen it is made for, and
+`NIRUBOOT_NIRUSPLASH_FILE` uses a local nirusplash instead of the latest
+release. A nearer package mirror or a local cache: `NIRUBOOT_VOID_REPO`
+(kept as the system's repository), `NIRUBOOT_DEBIAN_MIRROR`,
+`NIRUBOOT_DEBIAN_SECURITY_MIRROR` and `NIRUBOOT_TAILSCALE_URL`; on Arch, the
+live system's `/etc/pacman.d/mirrorlist` is copied to the new system.
 
+**The real live ISOs.** `tests/iso-test.py void|arch|debian laptop|desktop
+yes|no --iso FILE` does what a person does, in QEMU with UEFI firmware and KVM,
+as a normal user and on a disk image of its own: it starts the distribution's
+own live ISO, types on the live console to get a root shell on the serial
+line, downloads niruboot into it and answers every question as a prompt.
+Then it starts the installed system, types the disk password on the NIRUX
+splash, logs in, answers the Tailscale question, checks the system and runs
+`~/install-nirux`. It starts once more, logs in at NIRU Login with the
+keyboard and checks the session: NIRUWM and NIRUBAR run, `nirux doctor`
+passes, PipeWire has a sound output (QEMU's HDA card) and `nirux --version` is
+the latest release. Screenshots of every stage go to `WORK/shots`. The
+keyboard check is answered on the serial line, where no keymap applies; the
+Swedish layout itself is tested by typing the disk password on the splash and
+the password at NIRU Login with Swedish key positions.
+`--mirror URL` points the live system and the new one at a package cache.
+`tests/iso-matrix.sh ISO_DIR` runs all six (each distribution as a laptop
+with encryption and a desktop without), two at a time.
+
+**The container path.**
 `tests/vm-test.sh void|arch|debian yes|no [laptop|desktop]` installs into a
 32 GiB disk image from a container of the distribution, starts it in QEMU with
 UEFI firmware and checks the result over the serial console: login, sudo,
@@ -194,8 +270,17 @@ run encrypted tests one distribution at a time (they share the host's
 
 ## Status, disclaimer and how it's made
 
-**Status: alpha.** It erases disks: read the summary before you confirm, and
-keep backups of anything that matters.
+**Status: beta.** It erases disks: read the summary before you confirm,
+and keep backups of anything that matters.
+
+Release 0.2.0 was tested end to end from the real live ISOs (Void
+20250202 base, Arch 2026.12.01, Debian 13.8.0 live standard) in QEMU with
+UEFI firmware: each distribution as a laptop with encryption and as a desktop
+without, from the live console to a NIRUWM session at NIRU Login with NIRUX
+0.15.12 (`nirux doctor` passing, sound present). All six passed, and so did
+runs straight against the distributions' own mirrors. Real hardware differs
+from a VM: Wi-Fi cards, firmware and graphics are the usual trouble spots,
+NVIDIA is not supported, and Wi-Fi was not part of the VM tests.
 
 NIRUX and every niru* project are made by me, Nicklas Rudolfsson
 ([@nirucon](https://github.com/nirucon)), for me. They are tailored to my own

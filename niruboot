@@ -2,6 +2,7 @@
 # NIRUBOOT: a clean Void, Arch or Debian installation from the live USB,
 # ready for NIRUX (or anything else) on the first login.
 #
+#   Fetch a release and check it (README.md), or for the newest code:
 #   curl -fsSL https://raw.githubusercontent.com/nirucon/niruboot/main/niruboot -o niruboot
 #   sudo bash niruboot
 #
@@ -15,23 +16,53 @@
 #   - sets English (en_US.UTF-8), the Swedish keyboard and Stockholm time;
 #   - creates the user (niru) with sudo and locks root;
 #   - copies the Wi-Fi network used for the installation, so the first boot
-#     is online, and leaves ~/install-nirux for the next step.
+#     is online, installs Tailscale (joining is offered at the first login)
+#     and leaves ~/install-nirux, which installs the latest signed NIRUX
+#     release, for the next step.
 # The live system decides the distribution: run it from the Void, Arch or
 # Debian live USB. UEFI only. See README.md.
 set -Eeuo pipefail
 
-VERSION=0.1.8
+# An answer file (--answers FILE, or NIRUBOOT_ANSWERS=FILE): lines
+# NIRUBOOT_NAME=value for the settings below, read as data and never run.
+# The environment wins over the file. Passwords stay in their own files.
+ANSWER_KEYS=' DISK FORM HOSTNAME USER ENCRYPT TIMEZONE PASSWORD_FILE LUKS_PASSWORD_FILE YES SPLASH TAILSCALE
+ EXTRA_CMDLINE VOID_REPO DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR TAILSCALE_URL '
+load_answers() { # FILE
+  local line key value
+  [ -r "$1" ] || { printf 'niruboot: cannot read the answer file %s\n' "$1" >&2; exit 2; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case "$line" in ''|'#'*) continue ;; esac
+    key=${line%%=*}; value=${line#*=}
+    [ "$key" != "$line" ] && [ "${key#NIRUBOOT_}" != "$key" ] && [[ "$ANSWER_KEYS" == *" ${key#NIRUBOOT_} "* ]] ||
+      { printf 'niruboot: not an answer: %s\n' "$line" >&2; exit 2; }
+    value=${value#\"}; value=${value%\"}
+    [ -n "${!key+set}" ] || export "$key=$value"
+  done < "$1"
+}
+if [ "${1:-}" = --answers ]; then NIRUBOOT_ANSWERS=${2:?--answers FILE}; shift 2; fi
+[ -z "${NIRUBOOT_ANSWERS:-}" ] || load_answers "$NIRUBOOT_ANSWERS"
+
+VERSION=0.2.0
 LOG=/tmp/niruboot.log
 TARGET=${NIRUBOOT_TARGET:-/mnt}
 MAPPER=cryptroot
 DEBIAN_SUITE=${NIRUBOOT_DEBIAN_SUITE:-trixie}
 DEBIAN_MIRROR=${NIRUBOOT_DEBIAN_MIRROR:-http://deb.debian.org/debian}
-VOID_REPO=${NIRUBOOT_VOID_REPO:-https://repo-default.voidlinux.org/current}
+DEBIAN_SECURITY=${NIRUBOOT_DEBIAN_SECURITY_MIRROR:-http://security.debian.org/debian-security}
+VOID_REPO_DEFAULT=https://repo-default.voidlinux.org/current
+VOID_REPO=${NIRUBOOT_VOID_REPO:-$VOID_REPO_DEFAULT}
+TAILSCALE_URL=${NIRUBOOT_TAILSCALE_URL:-https://pkgs.tailscale.com}
+TAILSCALE=${NIRUBOOT_TAILSCALE:-yes}  # yes | no: install Tailscale (joining is asked at the first login)
 NIRUX_REPO=https://github.com/nirucon/nirux
+# The key NIRUX releases are signed with (minisign); ~/install-nirux checks it.
+NIRUX_SIGN_KEY='RWT7TCSW92jNNjVh3oqwgGI+Vp81AP2/nVKU9IMlSkb+jwOhdZXWK3pW'
 NIRUSPLASH_URL=https://github.com/nirucon/nirusplash/releases/latest/download
 
-# Answers. Every one can be given in the environment for unattended use and
-# testing (the passwords through files, never on the command line).
+# Answers. Every one can be given in the environment or the answer file for
+# unattended use and testing (the passwords through files, never on the
+# command line).
 DISK=${NIRUBOOT_DISK:-}
 FORM=${NIRUBOOT_FORM:-}              # laptop | desktop
 HOSTNAME_NEW=${NIRUBOOT_HOSTNAME:-}
@@ -632,7 +663,34 @@ hardware() {
     v=$(cat "$d/device/vendor")
     case "$v" in 0x8086) GPU_VENDORS="$GPU_VENDORS intel" ;; 0x1002) GPU_VENDORS="$GPU_VENDORS amd" ;; 0x10de) GPU_VENDORS="$GPU_VENDORS nvidia" ;; esac
   done
+  # NIRUBOOT_TEST_GPU (tests only) stands in for the graphics found.
+  [ -z "${NIRUBOOT_TEST_GPU:-}" ] || GPU_VENDORS=" $NIRUBOOT_TEST_GPU"
   say "CPU: ${CPU_VENDOR:-unknown} · graphics:${GPU_VENDORS:- unknown}"
+  has_gpu nvidia && nvidia_warning
+  return 0
+}
+
+# NVIDIA graphics: not supported. The proprietary driver is never installed;
+# the open nouveau driver (with the modesetting X driver) is all there is, and
+# on some cards that ends in a black screen or a very slow desktop.
+nvidia_warning() {
+  local other answer
+  other=$(printf '%s' "$GPU_VENDORS" | tr ' ' '\n' | grep -vx -e nvidia -e '' | head -n 1 || true)
+  say ''
+  warn "${B}NVIDIA graphics found. NVIDIA is not supported by niruboot or NIRUX.${N}"
+  say '    No proprietary NVIDIA driver is installed. The open nouveau driver is'
+  say '    used instead: fine on many older cards, slow 3D, and on some (mostly'
+  say '    newer) cards a black screen after the start.'
+  if [ -n "$other" ]; then
+    say "    This computer also has $other graphics, which NIRUX uses for the screen"
+    say '    when the display is connected to it (most laptops): that normally works.'
+  else
+    say '    If the screen stays black after the start: press Ctrl+Alt+F2 for a text'
+    say '    login, or add nomodeset at the GRUB menu (press e) to start in a basic mode.'
+  fi
+  [ "$ASSUME_YES" != 1 ] || return 0
+  read -r -p 'Install anyway [yes/no]: ' answer < /dev/tty || answer=no
+  case "$answer" in y*|Y*|j*|J*) ;; *) die 'stopped; nothing was changed' ;; esac
 }
 has_gpu() { case " $GPU_VENDORS " in *" $1 "*) return 0 ;; esac; return 1; }
 
@@ -664,11 +722,19 @@ install_void() {
   [ "$CPU_VENDOR" = intel ] && pkgs+=(sof-firmware)
   has_gpu amd && pkgs+=(mesa-vulkan-radeon mesa-vaapi)
   [ "$CPU_VENDOR" = amd ] && pkgs+=(linux-firmware-amd)
+  has_gpu nvidia && pkgs+=(linux-firmware-nvidia)
+  [ "$TAILSCALE" != yes ] || pkgs+=(tailscale)
   XBPS_ARCH=x86_64 long "downloading and installing ${#pkgs[@]} packages" xbps-install -Sy -R "$VOID_REPO" -r "$TARGET" "${pkgs[@]}"
   ok 'base system'
   if [ "$CPU_VENDOR" = intel ]; then
     XBPS_ARCH=x86_64 quiet xbps-install -Sy -R "$VOID_REPO" -R "$VOID_REPO/nonfree" -r "$TARGET" intel-ucode
     ok 'Intel microcode'
+  fi
+  # A mirror chosen for the install (NIRUBOOT_VOID_REPO) stays the system's.
+  if [ "$VOID_REPO" != "$VOID_REPO_DEFAULT" ]; then
+    mkdir -p "$TARGET/etc/xbps.d"
+    echo "repository=$VOID_REPO" > "$TARGET/etc/xbps.d/00-repository-main.conf"
+    echo "repository=$VOID_REPO/nonfree" > "$TARGET/etc/xbps.d/10-repository-nonfree.conf"
   fi
   write_fstab
   bind_mounts
@@ -685,7 +751,7 @@ install_void() {
   local sv
   # A serial console (VMs, servers, the tests) gets a login prompt too.
   case " $EXTRA_CMDLINE " in *console=ttyS0*) ln -sf /etc/sv/agetty-ttyS0 "$TARGET/etc/runit/runsvdir/default/agetty-ttyS0" ;; esac
-  for sv in dbus NetworkManager sshd chronyd zramen; do
+  for sv in dbus NetworkManager sshd chronyd zramen tailscaled; do
     [ -d "$TARGET/etc/sv/$sv" ] && ln -sf "/etc/sv/$sv" "$TARGET/etc/runit/runsvdir/default/$sv"
   done
   # NetworkManager owns the network; dhcpcd and wpa_supplicant would fight it.
@@ -713,6 +779,8 @@ install_arch() {
   has_gpu intel && pkgs+=(vulkan-intel intel-media-driver)
   [ "$CPU_VENDOR" = intel ] && pkgs+=(sof-firmware)
   has_gpu amd && pkgs+=(vulkan-radeon libva-mesa-driver)
+  has_gpu nvidia && pkgs+=(linux-firmware-nvidia)
+  [ "$TAILSCALE" != yes ] || pkgs+=(tailscale)
   quiet pacman-key --init 2>/dev/null || :
   quiet pacman-key --populate archlinux 2>/dev/null || :
   # The live system's pacman.conf, without NoExtract rules (container and
@@ -742,6 +810,7 @@ install_arch() {
   long 'building the initramfs' in_target mkinitcpio -P
   grub_install arch
   quiet in_target systemctl enable NetworkManager sshd systemd-timesyncd fstrim.timer
+  [ "$TAILSCALE" != yes ] || quiet in_target systemctl enable tailscaled
   ok 'kernel, initramfs and boot loader'
 }
 
@@ -759,7 +828,7 @@ Components: main contrib non-free non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 
 Types: deb
-URIs: http://security.debian.org/debian-security
+URIs: $DEBIAN_SECURITY
 Suites: $DEBIAN_SUITE-security
 Components: main contrib non-free non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
@@ -794,6 +863,8 @@ EOF
   has_gpu intel && pkgs+=(intel-media-va-driver-non-free)
   [ "$CPU_VENDOR" = intel ] && pkgs+=(firmware-sof-signed)
   [ "$FORM" = laptop ] && pkgs+=(firmware-iwlwifi firmware-realtek firmware-atheros)
+  has_gpu nvidia && pkgs+=(firmware-nvidia-graphics)
+  if [ "$TAILSCALE" = yes ] && debian_tailscale_repo; then pkgs+=(tailscale); fi
   long 'reading the package lists' in_target apt-get update
   long "downloading and installing ${#pkgs[@]} packages" in_target apt-get install -y --no-install-recommends "${pkgs[@]}"
   ok 'kernel, firmware and tools'
@@ -806,7 +877,27 @@ EOF
   long 'building the initramfs' in_target update-initramfs -u -k all
   grub_install debian
   quiet in_target systemctl enable NetworkManager ssh systemd-timesyncd fstrim.timer
+  ! in_target sh -c 'command -v tailscaled' >/dev/null 2>&1 || quiet in_target systemctl enable tailscaled
   ok 'initramfs and boot loader'
+}
+
+# Tailscale's own package repository (Debian has no tailscale package): its
+# signing key and source list, as Tailscale publishes them for each release.
+# Without them the install goes on without Tailscale.
+debian_tailscale_repo() {
+  local d; d=$(mktemp -d)
+  if curl -fsSL --retry 3 --max-time 60 -o "$d/key.gpg" "$TAILSCALE_URL/stable/debian/$DEBIAN_SUITE.noarmor.gpg" >> "$LOG" 2>&1 &&
+     curl -fsSL --retry 3 --max-time 60 -o "$d/list" "$TAILSCALE_URL/stable/debian/$DEBIAN_SUITE.tailscale-keyring.list" >> "$LOG" 2>&1 &&
+     grep -q '^deb ' "$d/list"; then
+    install -D -m 644 "$d/key.gpg" "$TARGET/usr/share/keyrings/tailscale-archive-keyring.gpg"
+    # A mirror chosen for the install also serves Tailscale's packages.
+    sed "s|https://pkgs.tailscale.com|$TAILSCALE_URL|" "$d/list" > "$TARGET/etc/apt/sources.list.d/tailscale.list"
+    rm -rf "$d"
+    return 0
+  fi
+  rm -rf "$d"
+  warn 'Tailscale could not be added (pkgs.tailscale.com did not answer); NIRUX can install it later'
+  return 1
 }
 
 # ---- common ------------------------------------------------------------------
@@ -863,27 +954,139 @@ EOF
     chmod 600 "$f"
     ok "Wi-Fi $WIFI_SSID saved"
   fi
-  # The next step, one command away.
+  # The next step, one command away: the latest signed NIRUX release.
   local home="$TARGET/home/$USERNAME"
-  cat > "$home/install-nirux" <<EOF
-#!/bin/sh
-# Written by niruboot: installs the NIRUX desktop. Run it as $USERNAME.
-set -e
-command -v git >/dev/null || { echo "git is missing"; exit 1; }
-mkdir -p "\$HOME/Git"
-if [ -d "\$HOME/Git/nirux/.git" ]; then git -C "\$HOME/Git/nirux" pull --ff-only
-else git clone $NIRUX_REPO "\$HOME/Git/nirux"; fi
-cd "\$HOME/Git/nirux"
-exec ./nirux install "\$@"
-EOF
+  cat > "$home/install-nirux" <<'NIRUX_EOF'
+#!/bin/bash
+# Written by niruboot @VERSION@: installs the NIRUX desktop from its latest
+# signed release. Run it as your user (not root); it asks for sudo itself.
+#
+#   ~/install-nirux [nirux install options]    the latest release
+#   NIRUX_VERSION=X.Y.Z ~/install-nirux        a given release
+#   ~/install-nirux --main                     the development branch from git
+#                                              (unreleased and unsigned)
+#
+# The release's SHA256SUMS must carry a valid minisign signature by the NIRUX
+# release key, naming this very release, and the installer must match its
+# checksum; anything else stops here, before a single file is installed.
+set -euo pipefail
+KEY='@KEY@'
+BASE=@REPO@
+die() { printf 'install-nirux: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" != 0 ] || die 'run it as your user, not as root (it uses sudo when it must)'
+command -v curl >/dev/null || die 'curl is missing'
+
+# The Tailscale answer from the first login: NIRUX then neither asks again
+# nor waits for a login link.
+ts=()
+if [ -r "$HOME/.config/niruboot/tailscale" ] && [[ " $* " != *" --tailscale "* ]]; then
+  case "$(cat "$HOME/.config/niruboot/tailscale")" in
+    yes) ts=(--tailscale yes) ;;
+    no) ts=(--tailscale no) ;;
+  esac
+fi
+
+if [ "${1:-}" = --main ]; then
+  shift
+  command -v git >/dev/null || die 'git is missing'
+  printf 'Installing NIRUX from the development branch: unreleased code, no signature.\n'
+  mkdir -p "$HOME/Git"
+  if [ -d "$HOME/Git/nirux/.git" ]; then git -C "$HOME/Git/nirux" pull --ff-only
+  else git clone "$BASE" "$HOME/Git/nirux"; fi
+  cd "$HOME/Git/nirux"
+  exec ./nirux install "${ts[@]}" "$@"
+fi
+
+ver=${NIRUX_VERSION:-}
+if [ -z "$ver" ]; then
+  url=$(curl -fsSLI --retry 5 --retry-delay 3 -o /dev/null -w '%{url_effective}' "$BASE/releases/latest") ||
+    die 'GitHub did not answer; check the network (nmtui) and try again'
+  ver=${url##*/tag/}
+fi
+ver=${ver#v}
+[[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no NIRUX release found (got: ${ver:-nothing})"
+
+d="$HOME/.cache/niruboot/nirux-$ver"
+rm -rf "$d"; mkdir -p "$d"
+printf 'Downloading NIRUX %s...\n' "$ver"
+for f in nirux SHA256SUMS SHA256SUMS.minisig; do
+  curl -fsSL --retry 5 --retry-delay 3 -o "$d/$f" "$BASE/releases/download/v$ver/$f" ||
+    die "could not download $f of NIRUX $ver"
+done
+
+# minisign when the computer has it, else the same check with OpenSSL 3
+# (Ed25519 over the BLAKE2b-512 of the file, then the trusted comment).
+verify_openssl() { # PUBKEY FILE SIG
+  local t rc=1 tc
+  t=$(mktemp -d)
+  {
+    printf '%s' "$1" | base64 -d > "$t/pk" &&
+    sed -n 2p "$3" | base64 -d > "$t/sig" &&
+    sed -n 4p "$3" | base64 -d > "$t/global" &&
+    [ "$(wc -c < "$t/pk")" -eq 42 ] && [ "$(wc -c < "$t/sig")" -eq 74 ] && [ "$(wc -c < "$t/global")" -eq 64 ] &&
+    [ "$(head -c 2 "$t/pk")" = Ed ] && [ "$(head -c 2 "$t/sig")" = ED ] &&
+    [ "$(head -c 10 "$t/pk" | tail -c 8 | od -An -tx1)" = "$(head -c 10 "$t/sig" | tail -c 8 | od -An -tx1)" ] &&
+    tc=$(sed -n 3p "$3") && [ "${tc#trusted comment: }" != "$tc" ] &&
+    printf '\060\052\060\005\006\003\053\145\160\003\041\000' > "$t/pub.der" &&
+    tail -c 32 "$t/pk" >> "$t/pub.der" &&
+    tail -c 64 "$t/sig" > "$t/s" &&
+    openssl dgst -blake2b512 -binary "$2" > "$t/hash" &&
+    { cat "$t/s"; printf '%s' "${tc#trusted comment: }"; } > "$t/signed-comment" &&
+    openssl pkeyutl -verify -pubin -keyform DER -inkey "$t/pub.der" -rawin -in "$t/hash" -sigfile "$t/s" &&
+    openssl pkeyutl -verify -pubin -keyform DER -inkey "$t/pub.der" -rawin -in "$t/signed-comment" -sigfile "$t/global"
+  } >/dev/null 2>&1 && rc=0
+  rm -rf "$t"
+  return "$rc"
+}
+if command -v minisign >/dev/null 2>&1; then
+  minisign -Vq -P "$KEY" -m "$d/SHA256SUMS" -x "$d/SHA256SUMS.minisig" >/dev/null 2>&1 ||
+    die "the signature of NIRUX $ver is not valid; nothing was installed"
+else
+  command -v openssl >/dev/null || die 'cannot check the signature: install minisign or openssl'
+  verify_openssl "$KEY" "$d/SHA256SUMS" "$d/SHA256SUMS.minisig" ||
+    die "the signature of NIRUX $ver is not valid; nothing was installed"
+fi
+sed -n 3p "$d/SHA256SUMS.minisig" | sed 's/^trusted comment: //' | tr '\t' '\n' | grep -qxF "release:nirux $ver" ||
+  die "the signature belongs to another release than NIRUX $ver; nothing was installed"
+want=$(awk '{f = $2; sub(/^\*/, "", f)} f == "nirux" {print $1; exit}' "$d/SHA256SUMS")
+[ -n "$want" ] && [ "$(sha256sum "$d/nirux" | cut -d ' ' -f1)" = "$want" ] ||
+  die "the installer of NIRUX $ver does not match its signed checksum; nothing was installed"
+chmod 755 "$d/nirux"
+printf 'NIRUX %s: signature and checksum are good.\n' "$ver"
+cd "$d"
+exec "$d/nirux" install --release "$ver" "${ts[@]}" "$@"
+NIRUX_EOF
+  sed -i "s|@VERSION@|$VERSION|; s|@KEY@|$NIRUX_SIGN_KEY|; s|@REPO@|$NIRUX_REPO|" "$home/install-nirux"
   chmod 755 "$home/install-nirux"
-  cat >> "$home/.bash_profile" <<'EOF'
+  cat >> "$home/.bash_profile" <<'PROFILE_EOF'
+# niruboot: at the first login on a terminal, offer to join the Tailscale
+# network (a login link to open on another device; no key is stored), once.
+if command -v tailscale >/dev/null 2>&1 && [ -t 0 ] && [ ! -e "$HOME/.config/niruboot/tailscale" ]; then
+  mkdir -p "$HOME/.config/niruboot"
+  if tailscale status >/dev/null 2>&1; then
+    echo yes > "$HOME/.config/niruboot/tailscale"
+  else
+    printf '\nTailscale is installed. Join this computer to your Tailscale network now?\n'
+    printf 'You get a link to open on any device you are logged in on. [y/N]: '
+    read -r nb_ts || nb_ts=
+    case "$nb_ts" in
+      y*|Y*|j*|J*)
+        echo yes > "$HOME/.config/niruboot/tailscale"
+        sudo -p 'Password of %u (for sudo): ' tailscale up --operator="$USER" --timeout=10m ||
+          printf 'Not joined yet. Try again later with: sudo tailscale up\n' ;;
+      *)
+        echo no > "$HOME/.config/niruboot/tailscale"
+        printf 'Skipped. Join later with: sudo tailscale up\n' ;;
+    esac
+    unset nb_ts
+  fi
+fi
 # niruboot: a hint until NIRUX is installed.
 if [ ! -x "$HOME/.local/bin/nirux" ] && [ -x "$HOME/install-nirux" ]; then
-  printf '\nThis computer is ready for NIRUX. Install it with:\n  ~/install-nirux\n\n'
+  printf '\nThis computer is ready for NIRUX. Install the latest signed release with:\n  ~/install-nirux\n\n'
 fi
 [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
-EOF
+PROFILE_EOF
   in_target chown -R "$USERNAME:$USERNAME" "/home/$USERNAME"
   cp "$LOG" "$TARGET/var/log/niruboot.log" 2>/dev/null || :
 }
@@ -986,7 +1189,8 @@ finish() {
   say '  1. Remove the USB stick and restart: reboot'
   [ "$ENCRYPT" = yes ] && say '  2. Type the disk password at start (Swedish keyboard).'
   say "  3. Log in as $USERNAME on the text console."
-  say '  4. Install NIRUX: ~/install-nirux'
+  [ "$TAILSCALE" != yes ] || say '     The first login offers to join your Tailscale network (say no to skip).'
+  say '  4. Install NIRUX, the latest signed release: ~/install-nirux'
   if [ -z "$WIFI_SSID" ]; then
     say ''
     say 'No Wi-Fi network is saved in the new system: keep the cable (or USB'
@@ -1000,12 +1204,14 @@ usage() {
   cat <<EOF
 NIRUBOOT $VERSION: install Void, Arch or Debian from its live USB, ready for NIRUX.
 
-  sudo bash niruboot            interactive (recommended)
+  sudo bash niruboot                   interactive (recommended)
+  sudo bash niruboot --answers FILE    answers from FILE (NIRUBOOT_NAME=value lines)
   niruboot --version | --help
 
 Unattended (testing): NIRUBOOT_DISK, NIRUBOOT_FORM=laptop|desktop,
 NIRUBOOT_HOSTNAME, NIRUBOOT_ENCRYPT=yes|no, NIRUBOOT_PASSWORD_FILE,
-NIRUBOOT_LUKS_PASSWORD_FILE, NIRUBOOT_YES=1. See README.md.
+NIRUBOOT_LUKS_PASSWORD_FILE, NIRUBOOT_TAILSCALE=yes|no, NIRUBOOT_YES=1, in
+the environment or the answer file. See README.md.
 EOF
 }
 

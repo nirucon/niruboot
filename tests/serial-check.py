@@ -281,6 +281,9 @@ time.sleep(2)
 send("niru\r")
 read_until("assword:", 30)
 send(password + "\r")
+# The first login offers to join Tailscale (niruboot 0.2.0 and later): no.
+if read_any(["[y/N]: ", "ready for NIRUX"], 90) == "[y/N]: ":
+    send("n\r")
 time.sleep(4)
 checks = (
     "echo CHK-USER $(id -un) $(id -Gn | tr ' ' ,); "

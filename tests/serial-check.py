@@ -139,9 +139,10 @@ def bands(path):
     w, h, px = ppm(path)
     bg = px[(w * 2 + 2) * 3:(w * 2 + 2) * 3 + 3]
     if near(bg, NIRUX_BG):
-        pass
+        top = 0.55
     elif near(bg, CALM_BG) and warm(px, w, h) > 150:
-        pass
+        # The calm look puts its field and status lines right under the logo.
+        top = 0.50
     else:
         return 0, 0, 0
     def lit(y0, y1):
@@ -152,7 +153,7 @@ def bands(path):
                 if abs(row[x] - bg[0]) + abs(row[x + 1] - bg[1]) + abs(row[x + 2] - bg[2]) > 60:
                     n += 1
         return n
-    return lit(0.15, 0.45), lit(0.55, 0.75), lit(0.86, 1.0)
+    return lit(0.15, 0.45), lit(top, 0.75), lit(0.86, 1.0)
 
 
 # US key positions for the characters as the Swedish keymap (sv-latin1) in

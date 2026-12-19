@@ -109,17 +109,40 @@ def ppm(path):
     return int(parts[1]), int(parts[2]), data[i + 1:]
 
 
-# The NIRUX background (Noir); the plain GRUB menu and console are black.
+# The NIRUX background of the ascii look (Noir); the plain GRUB menu and
+# console are black.
 NIRUX_BG = (0x0f, 0x0f, 0x10)
+# The haxxrain-calm look (nirusplash 0.3.0) is on black too: it is told from
+# the plain menu by the chrome logo's warm (amber) pixels in the banner.
+CALM_BG = (0, 0, 0)
+
+
+def near(a, b):
+    return all(abs(x - y) <= 3 for x, y in zip(a, b))
+
+
+def warm(px, w, h):
+    n = 0
+    for y in range(int(0.15 * h), int(0.45 * h), 4):
+        row = px[y * w * 3:(y + 1) * w * 3]
+        for x in range(0, w * 3, 12):
+            r, g, b = row[x], row[x + 1], row[x + 2]
+            if r > 120 and r - b > 60 and g > b:
+                n += 1
+    return n
 
 
 def bands(path):
     """Which parts of the screen have something other than the background:
     (banner area, prompt band, bottom), as counts of lit pixels; all zero
-    when the background is not the NIRUX one."""
+    when the screen is not in a NIRUX look."""
     w, h, px = ppm(path)
     bg = px[(w * 2 + 2) * 3:(w * 2 + 2) * 3 + 3]
-    if any(abs(a - b) > 3 for a, b in zip(bg, NIRUX_BG)):
+    if near(bg, NIRUX_BG):
+        pass
+    elif near(bg, CALM_BG) and warm(px, w, h) > 150:
+        pass
+    else:
         return 0, 0, 0
     def lit(y0, y1):
         n = 0

@@ -344,14 +344,36 @@ def shot(name):
 
 
 NIRUX_BG = (0x0f, 0x0f, 0x10)
+# The haxxrain-calm look (nirusplash 0.3.0): black, told from the plain
+# console by the chrome logo's warm pixels. See serial-check.py.
+CALM_BG = (0, 0, 0)
+
+
+def near(a, b):
+    return all(abs(x - y) <= 3 for x, y in zip(a, b))
+
+
+def warm(px, w, h):
+    n = 0
+    for y in range(int(0.15 * h), int(0.45 * h), 4):
+        row = px[y * w * 3:(y + 1) * w * 3]
+        for x in range(0, w * 3, 12):
+            r, g, b = row[x], row[x + 1], row[x + 2]
+            if r > 120 and r - b > 60 and g > b:
+                n += 1
+    return n
 
 
 def bands(path):
     """Lit pixels in the banner area, the prompt band and the bottom, when the
-    background is the NIRUX one (else zeros). See serial-check.py."""
+    screen is in a NIRUX look (else zeros). See serial-check.py."""
     w, h, px = ppm(path)
     bg = px[(w * 2 + 2) * 3:(w * 2 + 2) * 3 + 3]
-    if any(abs(a - b) > 3 for a, b in zip(bg, NIRUX_BG)):
+    if near(bg, NIRUX_BG):
+        top = 0.55
+    elif near(bg, CALM_BG) and warm(px, w, h) > 150:
+        top = 0.50
+    else:
         return 0, 0, 0
 
     def lit(y0, y1):
@@ -362,7 +384,7 @@ def bands(path):
                 if abs(row[x] - bg[0]) + abs(row[x + 1] - bg[1]) + abs(row[x + 2] - bg[2]) > 60:
                     n += 1
         return n
-    return lit(0.15, 0.45), lit(0.55, 0.75), lit(0.86, 1.0)
+    return lit(0.15, 0.45), lit(top, 0.75), lit(0.86, 1.0)
 
 
 def screen_changes(path_a, path_b):

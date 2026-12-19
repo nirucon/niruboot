@@ -792,6 +792,18 @@ def nirux_session():
     rc, procs = run("ps -u niru -o comm= | sort -u | grep -E '^niru|nirubar|pipewire|wireplumber' | tr '\\n' ' '", 30)
     rc_snd, snd = run("(pactl list short sinks 2>/dev/null; wpctl status 2>/dev/null | sed -n '/Sinks:/,/Sources:/p') | head -20", 60)
     rc, cards = run("cat /proc/asound/cards", 20)
+    run(f"echo '{PASS}' | sudo -S -p '' true", 20)
+    extra = {
+        "sleep": "nirux sleep --help >/dev/null 2>&1 && echo ok || echo bad",
+        "polkit": "sudo -n test -f /etc/polkit-1/rules.d/49-nirux-power.rules && echo ok || echo missing",
+        "fonts": "fc-list | grep -ci nirufont",
+        "niruwm": "pgrep -u niru -x niruwm >/dev/null && echo ok || echo down",
+    }
+    xres = {}
+    for k, c in extra.items():
+        _, out = run(c, 60)
+        xres[k] = (out or "").strip().splitlines()[-1].strip() if (out or "").strip() else ""
+    log("extra session checks: " + json.dumps(xres))
     LOG.write("nirux doctor:\n" + doc + "\n")
     want = latest_nirux()
     have = re.search(r"(\d+\.\d+\.\d+)", ver or "")
@@ -812,6 +824,14 @@ def nirux_session():
         fails.append("no sound output device in PipeWire")
     if "nirubar" not in procs:
         fails.append("nirubar is not running")
+    if xres["sleep"] != "ok":
+        fails.append("nirux sleep --help failed")
+    if xres["polkit"] != "ok":
+        fails.append("polkit rule 49-nirux-power.rules missing")
+    if not xres["fonts"].isdigit() or int(xres["fonts"]) == 0:
+        fails.append("nirufont not installed")
+    if xres["niruwm"] != "ok":
+        fails.append("niruwm is not running")
     run(f"echo '{PASS}' | sudo -S -p '' true", 20)
     send("sudo -n poweroff\r")
     wait_off(120)
